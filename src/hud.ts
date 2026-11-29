@@ -2,8 +2,12 @@
 import type { Kart } from './kart';
 import type { Track } from './track';
 import { ITEM_ICON } from './items';
+import { placePhotoUrl, type PlaceInfo } from './places';
+import { t, isJa } from './i18n';
 
 const $ = (id: string) => document.getElementById(id)!;
+/** 経由地の紹介の看板を出しておく時間 (s) */
+const PLACE_SEC = 4.5;
 
 // タイトル画面のコース図。走行線と経由地名、スタート地点と進行方向を描く。
 // canvas は実ピクセルを 2 倍で持ち、以下は論理座標 (CSS ピクセル) で描く。
@@ -108,6 +112,10 @@ export class Hud {
   private mapScale = 1; private mapOx = 0; private mapOz = 0;
   private landmarkTimer = 0;
   private centerTimer = 0;
+  /** 経由地の紹介の看板 (写真付きのカード) */
+  private placeCard = $('placeCard');
+  private placePhoto = $('placePhoto') as HTMLImageElement;
+  private placeTimer = 0;
   private rouletteIcons = ['💨', '🛢️', '🏀', '🛡️'];
 
   constructor(track: Track, laps: number) {
@@ -124,9 +132,24 @@ export class Hud {
   private toMap(x: number, z: number): [number, number] { return [x * this.mapScale + this.mapOx, z * this.mapScale + this.mapOz]; }
 
   showLandmark(name: string) { this.landmark.textContent = name; this.landmark.style.opacity = '1'; this.landmarkTimer = 2.2; }
+  /**
+   * 経由地の紹介の看板を出す (PLACE_SEC 秒)。name は選んだ言語の地名、sub はもう一方の言語。
+   * 写真の撮影者とライセンスを下に小さく添える (CC BY / BY-SA の表示義務)
+   */
+  showPlace(name: string, sub: string, p: PlaceInfo) {
+    this.placePhoto.src = placePhotoUrl(p);
+    $('placeName').textContent = name;
+    $('placeSub').textContent = sub;
+    $('placeText').textContent = isJa ? p.ja : p.en;
+    $('placeCredit').textContent = p.credit
+      ? `${t('place.photo')}: ${p.credit.by} / ${p.credit.license} (Wikimedia Commons)`
+      : t('place.gameView');
+    this.placeCard.classList.add('show');
+    this.placeTimer = PLACE_SEC;
+  }
   showCenter(text: string, dur = 1, color = '#ffd83d') { this.center.textContent = text; this.center.style.color = color; this.center.style.opacity = '1'; this.centerTimer = dur; }
 
-  update(dt: number, player: Kart, karts: Kart[], raceTime: number, track: Track, labels: { idx: number; name: string; sub: string; short: string }[]) {
+  update(dt: number, player: Kart, karts: Kart[], raceTime: number, track: Track, labels: { idx: number; short: string }[]) {
     this.lapNum.textContent = String(Math.max(1, Math.min(player.lap, Number(this.lapTotal.textContent))));
     const t = Math.max(0, raceTime);
     const m = Math.floor(t / 60), s = t - m * 60;
@@ -142,6 +165,7 @@ export class Hud {
     this.item.style.borderColor = player.item ? '#ffd83d' : '#fff';
     if (this.landmarkTimer > 0) { this.landmarkTimer -= dt; if (this.landmarkTimer <= 0) this.landmark.style.opacity = '0'; }
     if (this.centerTimer > 0) { this.centerTimer -= dt; if (this.centerTimer <= 0) this.center.style.opacity = '0'; }
+    if (this.placeTimer > 0) { this.placeTimer -= dt; if (this.placeTimer <= 0) this.placeCard.classList.remove('show'); }
     this.wrong.style.display = player.wrongWayTime > 1.2 ? 'block' : 'none';
     // ミニマップ
     if (this.mmHidden) return;

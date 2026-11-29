@@ -152,6 +152,16 @@
     #coins { bottom: 216px; left: 22px; font-size: 20px; font-weight: 700; color: #ffd83d; }
     #landmark { top: 120px; left: 50%; transform: translateX(-50%); font-size: 40px; font-weight: 900; letter-spacing: .1em; opacity: 0; transition: opacity .3s; color: #fff; background: linear-gradient(90deg, transparent, rgba(200,0,40,.85), transparent); padding: 6px 80px; }
     #center { top: 35%; left: 50%; transform: translate(-50%,-50%); font-size: 120px; font-weight: 900; font-style: italic; color: #ffd83d; opacity: 0; }
+    /* 経由地の紹介の看板 (src/hud.ts の showPlace)。右から滑り込んで 4.5 秒出る。
+       地名の帯 (#landmark) の知らせ (踏切など) と重なったら、そちらを上に出す (DOM で後ろに置いてある) */
+    #placeCard { top: 100px; right: 24px; width: 380px; border: 3px solid #ffd83d; border-radius: 14px; overflow: hidden; background: rgba(10,18,32,.86); box-shadow: 0 8px 24px rgba(0,0,0,.45); text-shadow: none; opacity: 0; transform: translateX(calc(100% + 40px)); transition: transform .45s cubic-bezier(.2,.8,.2,1), opacity .45s; }
+    #placeCard.show { opacity: 1; transform: none; }
+    #placePhoto { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #223; }
+    #placeBody { padding: 10px 14px 9px; }
+    #placeName { font-size: 26px; font-weight: 900; color: #ffd83d; line-height: 1.2; }
+    #placeSub { font-size: 13px; font-weight: 600; opacity: .8; margin-top: 1px; }
+    #placeText { margin: 7px 0 0; font-size: 15px; line-height: 1.55; }
+    #placeCredit { margin-top: 6px; font-size: 10px; opacity: .6; }
     #wrong { top: 60%; left: 50%; transform: translateX(-50%); font-size: 28px; font-weight: 800; color: #ff5b5b; display: none; }
     #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; background: radial-gradient(ellipse at center, rgba(15,40,70,.92), rgba(5,10,20,.97)); color: #fff; text-align: center; z-index: 10; padding: max(20px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(20px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); overflow-y: auto; }
     /* justify-content: center だと縦が足りないとき上端が切れてスクロールで戻れない。
@@ -305,6 +315,15 @@
       #speed small { font-size: 13px; }
       #coins { left: 50%; transform: translateX(-50%); bottom: 66px; font-size: 17px; white-space: nowrap; }
       #landmark { top: 84px; font-size: min(40px, 6vw); padding: 5px 40px; white-space: nowrap; }
+      /* スマホは左上に横長で出す (右下・左下は親指のボタン、下の中央は速度とコイン) */
+      #placeCard { top: 84px; left: 12px; right: auto; width: min(400px, 48vw); display: flex; border-width: 2px; border-radius: 10px; transform: translateX(calc(-100% - 40px)); }
+      #placeCard.show { transform: none; }
+      #placePhoto { width: 42%; flex: none; aspect-ratio: auto; }
+      #placeBody { padding: 6px 9px 6px; }
+      #placeName { font-size: 16px; }
+      #placeSub { font-size: 10px; }
+      #placeText { margin-top: 3px; font-size: 11px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+      #placeCredit { margin-top: 3px; font-size: 8px; }
       #center { font-size: min(120px, 22vw); }
     }
     /* 縦持ちでは親指の間が狭いので、速度とコインをボタンの上へ逃がし、横向きを勧める */
@@ -334,6 +353,15 @@
     <div id="coins" class="box">🪙 0</div>
     <canvas id="minimap" width="260" height="190"></canvas>
     <div id="speed" class="box">0<small> km/h</small></div>
+    <div id="placeCard" class="box" aria-live="polite">
+      <img id="placePhoto" alt="">
+      <div id="placeBody">
+        <div id="placeName"></div>
+        <div id="placeSub"></div>
+        <p id="placeText"></p>
+        <div id="placeCredit"></div>
+      </div>
+    </div>
     <div id="landmark" class="box"></div>
     <div id="center" class="box"></div>
     <div id="wrong" class="box" data-en="⚠ WRONG WAY!">⚠ 逆走!</div>

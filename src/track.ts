@@ -28,8 +28,9 @@ export class Track {
    * name  = コース上の看板の主表記 (選んだ言語)
    * sub   = その下に小さく出すもう一方の言語
    * short = 地図に描く短い名前 (選んだ言語)
+   * key   = data/course.json の name (日本語)。src/places.ts の紹介の看板を引くのに使う
    */
-  labels: { idx: number; name: string; sub: string; short: string }[] = [];
+  labels: { idx: number; key: string; name: string; sub: string; short: string }[] = [];
   private hash = new Map<number, number[]>();
   private readonly HCELL = 30;
 
@@ -159,6 +160,7 @@ export class Track {
       const en = l.en ?? l.name;
       this.labels.push({
         idx: this.wrap(l.idx),
+        key: l.name,
         name: isJa ? l.name : en,
         sub: isJa ? en : l.name,
         short: isJa ? (l.short ?? l.name) : en,

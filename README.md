@@ -258,6 +258,15 @@ JR は県道24号の、一畑電車は国道431号のすぐ脇を走ります（
 
 位置は `data/rail.json` の `landmarks` にあります。
 
+## 経由地の紹介の看板
+
+経由地（松江駅・くにびき大橋・島根県庁・松江城・塩見縄手・松江市役所・宍道湖大橋・宍道湖夕日スポット）を通ると、写真と短い紹介文を載せた大きな看板が画面の右に 4.5 秒出ます（スマホでは左上に横長で）。地名の帯はこの看板に置き換わります（踏切の注意などは今までどおり帯で出ます）。
+
+- **写真は Wikimedia Commons の自由ライセンスのもの**です（CC BY・CC BY-SA）。看板の下に撮影者とライセンスを出し、元の写真・撮影者・加工内容は [DATA_LICENSE.md](DATA_LICENSE.md) にまとめてあります。Commons に自由ライセンスの写真が無いくにびき大橋と、庁舎そのものを写した写真が無い松江市役所だけは、このゲームの画面（くにびき大橋は南東の上空から、松江市役所は宍道湖の上から北を見る）で代えています。
+- 写真は `public/photos/` の 800×450（16:9）の JPEG（8 枚で 700KB ほど）。読み込みが終わった後に先に読んでおくので、看板が出たときに写真が空のままにはなりません。
+- 紹介文と写真の対応は `src/places.ts` の `PLACES`（キーは `data/course.json` の経由地の `name`）。紹介文の多くはこの README のコースの説明・`data/rail.json` のランドマークの注記・Commons の写真の説明によりますが、くにびき大橋が大橋川に架かること・塩見縄手に小泉八雲の旧居があることはそれ以外の一般の情報です。
+- 写真を差し替えるときは、Commons で自由ライセンスか確かめてから 16:9 に切り抜いて縮め、`PLACES` の `credit` と DATA_LICENSE.md の表を直してください。
+
 ## 公園
 
 松江城山公園・白潟公園・袖師公園・千鳥南公園・岸公園を芝生と樹木で再現しています（`src/parks.ts` と `data/parks.json`）。PLATEAU には公園の輪郭が無いので、OpenStreetMap の輪郭を間引いて使っています。松江城の内堀（堀川）は DEM に水面として入っているので、広島版のように濠を掘り直す処理は使っていません（`moat: null`）。
@@ -469,7 +478,9 @@ src/net.ts        オンライン対戦 (サーバー無しの P2P, WebRTC) と�
 src/i18n.ts       日本語 / 英語の切り替え
 src/kart.ts       カート物理・モデル・AI
 src/items.ts      アイテムボックス・コイン・オイル・ボール
-src/hud.ts        HUD・ミニマップ
+src/hud.ts        HUD・ミニマップ・経由地の紹介の看板
+src/places.ts     経由地の紹介の看板の中身 (写真・紹介文・写真のクレジット)
+public/photos/    紹介の看板の写真 (Wikimedia Commons。DATA_LICENSE.md)
 src/audio.ts      WebAudio 効果音
 src/main.ts       シーン構築・レース進行
 ```
@@ -480,5 +491,6 @@ src/main.ts       シーン構築・レース進行
 | --- | --- |
 | ソースコード (`src/`, `tools/`, `index.html`) | MIT — [LICENSE](LICENSE) |
 | 3D 都市データ (`public/data/`, `data/`) | CC BY 4.0 — [DATA_LICENSE.md](DATA_LICENSE.md) |
+| 経由地の紹介の看板の写真 (`public/photos/`) | 写真ごとに CC BY・CC BY-SA — [DATA_LICENSE.md](DATA_LICENSE.md) |
 
 データの出典は国土交通省「3D都市モデル（Project PLATEAU）松江市（2024年度）」、ルート計画・鉄道の線形・公園の輪郭は © OpenStreetMap contributors (ODbL) です。加工内容の一覧は [DATA_LICENSE.md](DATA_LICENSE.md) にあります。
