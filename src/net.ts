@@ -192,6 +192,24 @@ export function inAppBrowser(): string {
   if (/MicroMessenger/.test(ua)) return 'WeChat';
   return '';
 }
+/**
+ * 送る。届かなくても待たない・失敗は捨てる。
+ *
+ * trystero の send は相手ごとに RTCDataChannel.send を呼ぶ async 関数で、相手の通信路が
+ * 閉じかけている (相手が抜けた・回線が切れた直後で、まだ onPeerLeave が来ていない) と
+ * InvalidStateError で reject する。ほかの相手への送信は相手ごとに別々に進むので、
+ * 1 人の失敗でほかの人に届かなくなることはない。閉じかけた相手はまもなく onPeerLeave で
+ * 部屋から外れるので、その 1 通が届かなくても困らない。
+ * 以前は void で捨てていて未処理の reject になり、監視がエラーとして通知していた (広島の Issue #6 (hiroshima-kart))。
+ */
+export function post(action: Pick<MessageAction<JsonValue>, 'send'>, data: JsonValue, target?: string): void {
+  try {
+    action.send(data, target ? { target } : undefined).catch(() => { /* 閉じかけた相手 */ });
+  } catch {
+    /* 同期で投げる版でも同じく捨てる */
+  }
+}
+
 /** 作成者が誰か分かるまで、参加した側がホストを名乗らずに待つ時間 */
 const HOST_GRACE_MS = 5000;
 
@@ -513,7 +531,7 @@ export class NetSession {
         if (this.kind !== 'open') this.creators[ctx.peerId] = !!msg?.creator;
         // レース中に来た人には席を用意できない。そう伝えて別の部屋へ行ってもらう
         // (伝えないと、相手は誰も来ないロビーで待ち続ける)
-        if (this.started) { void this.busy.send({}, { target: ctx.peerId }); return; }
+        if (this.started) { post(this.busy, {}, ctx.peerId); return; }
         handlers.onPeers();
         // 座席順を決めて配るのはホストだけ
         if (this.isHost) this.publishLobby();
@@ -560,7 +578,7 @@ export class NetSession {
 
     this.room.onPeerJoin = peer => {
       // 新しく来た人へ自分の名前を渡す。名簿はホストがまとめて配る。
-      void this.hi.send({ name: this.myName, creator: !!this.creators[selfId] }, { target: peer });
+      post(this.hi, { name: this.myName, creator: !!this.creators[selfId] }, peer);
       handlers.onPeers();
       if (this.isHost) this.publishLobby();
     };
@@ -571,7 +589,7 @@ export class NetSession {
       if (this.isHost) this.publishLobby();
     };
     // 既にいる人へ挨拶
-    void this.hi.send({ name: this.myName, creator: !!this.creators[selfId] });
+    post(this.hi, { name: this.myName, creator: !!this.creators[selfId] });
   }
 
   /** 部屋にいる全員の ID (自分を含む, 昇順) */
@@ -623,14 +641,14 @@ export class NetSession {
       else this.deadline = 0;
     }
     const info: LobbyInfo = { order: this.order, names, seed: this.seed, deadline: this.deadline };
-    void this.lobby.send(info as unknown as JsonValue);
+    post(this.lobby, info as unknown as JsonValue);
     this.handlers.onLobby(info);
   }
 
   startRace(): void {
     if (!this.isHost || this.started) return;
     this.started = true;
-    void this.go.send({});
+    post(this.go, {});
     this.handlers.onStart();
   }
 
@@ -649,11 +667,11 @@ export class NetSession {
     if (!poses.length) return;
     const a: number[] = [];
     for (const p of poses) a.push(...packPose(p));
-    void this.pose.send(a);
+    post(this.pose, a);
   }
 
   emit(ev: NetEvent): void {
-    void this.ev.send(ev as unknown as JsonValue);
+    post(this.ev, ev as unknown as JsonValue);
   }
 
   leave(): void {
@@ -784,7 +802,7 @@ export class Presence {
     room.onPeerJoin = peer => {
       // 状態が届くまでは「トップ画面にいる」扱い
       this.peers[peer] ??= { s: 'title' };
-      void st.send(this.me as unknown as JsonValue, { target: peer });
+      post(st, this.me as unknown as JsonValue, peer);
       this.changed();
     };
     room.onPeerLeave = () => { this.prune(); this.changed(); };
@@ -829,7 +847,7 @@ export class Presence {
   set(info: PresenceInfo): void {
     this.me = info;
     this.sync();
-    for (const { st } of this.rooms.values()) void st.send(info as unknown as JsonValue);
+    for (const { st } of this.rooms.values()) post(st, info as unknown as JsonValue);
     this.changed();
   }
 

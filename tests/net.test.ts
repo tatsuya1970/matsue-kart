@@ -269,3 +269,28 @@ describe('相手ごとの受信回数の上限 (RateGate)', () => {
     expect(g.allow('x', 0)).toBe(true);
   });
 });
+
+describe('送信 (post)', () => {
+  // 相手の通信路が閉じかけていると、trystero の send は InvalidStateError で reject する (広島の Issue #6 (hiroshima-kart))
+  const closing = () => Object.assign(new Error("Failed to execute 'send' on 'RTCDataChannel': RTCDataChannel.readyState is not 'open'"), { name: 'InvalidStateError' });
+
+  it('送信の失敗を未処理の reject にしない', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      net.post({ send: () => Promise.reject(closing()) }, { a: 1 });
+      net.post({ send: () => { throw closing(); } }, { a: 1 });
+      await new Promise(r => setTimeout(r, 10));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+  it('宛先を付けたときだけ target を渡す', () => {
+    const send = vi.fn().mockResolvedValue(undefined);
+    net.post({ send }, { a: 1 });
+    net.post({ send }, { a: 2 }, 'peer-1');
+    expect(send).toHaveBeenNthCalledWith(1, { a: 1 }, undefined);
+    expect(send).toHaveBeenNthCalledWith(2, { a: 2 }, { target: 'peer-1' });
+  });
+});
