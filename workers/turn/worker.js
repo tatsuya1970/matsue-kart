@@ -276,9 +276,9 @@ const RANK_SHOW = 20;
 /**
  * これより速いタイムは受け付けない (秒)。カートの最高速 56 m/s にコイン・ブースト・むてきを
  * すべて重ねても毎秒 100 m 程度なので、レース全長 ÷ 100 m/s を目安に切り下げた値。
- * 松江 9.6 km × 2 周、広島 7.3 km × 2 周、福山 20.8 km の一本道、呉 12.2 km の一本道、三次 6.0 km × 3 周。
+ * 松江 9.6 km × 2 周、広島 7.3 km × 2 周、福山 20.8 km の一本道、呉 12.2 km の一本道、三次 6.0 km × 2 周。
  */
-const MIN_TIME = { matsue: 180, hiroshima: 140, fukuyama: 200, kure: 120, miyoshi: 175 };
+const MIN_TIME = { matsue: 180, hiroshima: 140, fukuyama: 200, kure: 120, miyoshi: 115 };
 const MAX_TIME = 3600;
 /** 登録の本文の上限 (バイト)。名前・タイム・run だけなので 200 バイトほど */
 const RANK_MAX_BODY = 1000;
