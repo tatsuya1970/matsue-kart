@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Worker と tools/ は JavaScript (型定義なし)。vitest は型を検査しないのでそのまま読める
 import { TelemetryLog, cleanTelemetry, telemetryKey } from '../workers/turn/worker.js';
 import { browserOf, droppedCount, isErrorRecord, summarize } from '../tools/telemetry_report.mjs';
 import { redactText } from '../workers/turn/redact.js';
 import { glLossSituation, isOwnScript } from '../src/telemetry';
-import { glUnavailableTips } from '../src/gl';
+import { GL_RESTORE_WAIT_MS, glUnavailableTips, watchGlLoss } from '../src/gl';
 
 /**
  * Durable Object の storage の代わり (get / put / delete / list の使う範囲だけ)。
@@ -148,6 +148,7 @@ describe('本番の記録のまとめ (tools/telemetry_report.mjs)', () => {
     expect(isErrorRecord({ kind: 'error', event: 'main' })).toBe(true);
     expect(isErrorRecord({ kind: 'gl', event: 'contextlost' })).toBe(true);
     expect(isErrorRecord({ kind: 'gl', event: 'unavailable' })).toBe(false);
+    expect(isErrorRecord({ kind: 'gl', event: 'recovered' })).toBe(false);
     expect(isErrorRecord({ kind: 'load', event: 'resource' })).toBe(true);
     expect(isErrorRecord({ kind: 'load', event: 'ready' })).toBe(false);
     expect(isErrorRecord({ kind: 'net', event: 'presence' })).toBe(false);
@@ -163,6 +164,29 @@ describe('本番の記録のまとめ (tools/telemetry_report.mjs)', () => {
     expect(r.markdown).toContain("`gl/contextlost: visible/loading` — 2 件");
     expect(r.markdown).toContain('- 状況: 開いてから 中央値 41 秒 / 端末のメモリ: `4GB` ×2');
     expect(r.markdown).toContain('裏に回している間の WebGL の喪失 1 件');
+  });
+  it('ブラウザが戻してそのまま続けられた WebGL の喪失は通知せず、件数と戻るまでの時間だけ添える', () => {
+    const rec = (ms: number) => ({ kind: 'gl', event: 'recovered', data: { message: 'visible/ready', ms }, at: 90000 });
+    expect(summarize([rec(800), rec(1200), rec(400)])).toEqual({ count: 0, markdown: '' });
+    const r = summarize([uncaught('x'), rec(800), rec(1200), rec(400)]);
+    expect(r.count).toBe(1);
+    expect(r.markdown).not.toContain('gl/recovered');
+    expect(r.markdown).toContain('ブラウザが戻してそのまま続けられた WebGL の喪失 3 件 (戻るまで 中央値 0.8 秒)');
+  });
+  it('戻らなかった WebGL の喪失には、画面・描いたフレーム・待った時間・描画の大きさ・GPU を添える', () => {
+    const lost = (data: Record<string, unknown>, at: number) => ({ kind: 'gl', event: 'contextlost', data: { message: 'visible/ready', ...data }, at });
+    const r = summarize([
+      lost({ state: 'race', frames: 12000, ms: 10000, buf: '2160x1350', tex: 40, geo: 900, gpu: 'Apple GPU' }, 233000),
+      lost({ state: 'race', frames: 9000, ms: 3000, buf: '2160x1350', tex: 42, geo: 910, gpu: 'Apple GPU' }, 150000),
+      lost({ state: 'title', frames: 3, ms: 10000, buf: '[x](https://e.example)', tex: 38, geo: 880, gpu: 'Apple GPU' }, 20000),
+      // 数でないもの (改造したページから) は数えない
+      lost({ frames: '1', ms: '5', tex: null }, 70000),
+    ]);
+    expect(r.count).toBe(4);
+    expect(r.markdown).toContain('`gl/contextlost: visible/ready` — 4 件');
+    // 開いてからの秒数は、待った時間を引いて失った時点にする (223・147・10・70 秒の中央値)
+    expect(r.markdown).toContain('- 状況: 開いてから 中央値 147 秒 / 画面: `race` ×2, `title` / 描いたフレーム 中央値 9000 / 戻るのを待った時間 中央値 10 秒');
+    expect(r.markdown).toContain('- 描画: 大きさ `2160x1350` ×2, `[x](https://e.example)` / テクスチャ 中央値 40 枚 / ジオメトリ 中央値 900 個 / GPU `Apple GPU` ×3');
   });
   it('WebGL が使えない環境は通知せず、ほかの記録に理由と WebGL1・WebGL2 の可否の内訳を添える', () => {
     const fail = (message: string, data: Record<string, unknown>) => ({ kind: 'gl', event: 'unavailable', data: { message, ...data }, at: 900 });
@@ -282,5 +306,77 @@ describe('本番の記録のまとめ (tools/telemetry_report.mjs)', () => {
     expect(droppedCount({ last: 1010, notified: 3, records: [{ seq: 11 }] })).toBe(7);
     expect(droppedCount({ last: 5, notified: 5, records: [] })).toBe(0);
     expect(droppedCount({ last: 0, notified: 0, records: [] })).toBe(0);
+  });
+});
+
+describe('WebGL の喪失と復帰の見張り (src/gl.ts の watchGlLoss)', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const setup = () => {
+    const canvas = new EventTarget();
+    const page = new EventTarget();
+    let now = 1000;
+    const sent: [string, Record<string, unknown>][] = [];
+    const calls: string[] = [];
+    const w = watchGlLoss(canvas, page, {
+      snapshot: () => ({ message: 'visible/ready', tex: 40 }),
+      report: (event, data) => { sent.push([event, data]); },
+      onLost: () => { calls.push('lost'); },
+      onRestored: () => { calls.push('restored'); },
+      now: () => now,
+    });
+    const lose = () => { const e = new Event('webglcontextlost', { cancelable: true }); canvas.dispatchEvent(e); return e; };
+    const restore = () => { canvas.dispatchEvent(new Event('webglcontextrestored')); };
+    const advance = (ms: number) => { now += ms; vi.advanceTimersByTime(ms); };
+    const hide = () => { page.dispatchEvent(new Event('pagehide')); };
+    return { w, sent, calls, lose, restore, advance, hide };
+  };
+
+  it('待つ間に戻れば recovered を 1 回だけ送って案内を消す。戻せるよう preventDefault する', () => {
+    const s = setup();
+    expect(s.lose().defaultPrevented).toBe(true);
+    expect(s.w.lost()).toBe(true);
+    expect(s.calls).toEqual(['lost']);
+    s.advance(1500);
+    s.restore();
+    expect(s.w.lost()).toBe(false);
+    expect(s.calls).toEqual(['lost', 'restored']);
+    expect(s.sent).toEqual([['recovered', { message: 'visible/ready', tex: 40, ms: 1500 }]]);
+    s.advance(GL_RESTORE_WAIT_MS);
+    s.hide();
+    expect(s.sent).toHaveLength(1);
+  });
+  it('待っても戻らなければ contextlost を送る。後から戻れば案内は消すが、もう送らない', () => {
+    const s = setup();
+    s.lose();
+    s.advance(GL_RESTORE_WAIT_MS - 1);
+    expect(s.sent).toEqual([]);
+    s.advance(1);
+    expect(s.sent).toEqual([['contextlost', { message: 'visible/ready', tex: 40, ms: GL_RESTORE_WAIT_MS }]]);
+    expect(s.w.lost()).toBe(true);
+    s.restore();
+    expect(s.w.lost()).toBe(false);
+    expect(s.calls).toEqual(['lost', 'restored']);
+    expect(s.sent).toHaveLength(1);
+  });
+  it('待つ間にページを閉じた (読み込み直した) ら、そこで contextlost を送る', () => {
+    const s = setup();
+    s.lose();
+    s.advance(3000);
+    s.hide();
+    expect(s.sent).toEqual([['contextlost', { message: 'visible/ready', tex: 40, ms: 3000 }]]);
+    s.advance(GL_RESTORE_WAIT_MS);
+    expect(s.sent).toHaveLength(1);
+  });
+  it('戻った後にまた失えば、それも別の 1 回として扱う', () => {
+    const s = setup();
+    s.lose();
+    s.advance(500);
+    s.restore();
+    s.advance(60000);
+    s.lose();
+    s.advance(GL_RESTORE_WAIT_MS);
+    expect(s.sent.map(([event, data]) => [event, data.ms])).toEqual([['recovered', 500], ['contextlost', GL_RESTORE_WAIT_MS]]);
+    expect(s.calls).toEqual(['lost', 'restored', 'lost']);
   });
 });

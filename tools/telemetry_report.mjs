@@ -5,9 +5,10 @@
 //   node tools/telemetry_report.mjs --site hiroshima --all                # 残っている記録を全部まとめて表示 (手元で見るとき)
 //
 // 環境変数: TELEMETRY_URL (Worker の /telemetry。ページが送る先と同じ)、TELEMETRY_TOKEN (Worker の secret と同じ値)
-// 通知するのは kind が error (例外)・gl (WebGL のコンテキスト喪失。裏に回している間のものは除く) のものと、load のうち resource (読み込み失敗)。
-// 読み込み完了までの時間 (load ready)・対戦の記録 (net)・裏での WebGL の喪失・WebGL が使えない環境 (gl unavailable) は
-// 通知せず、末尾に件数だけ添える。
+// 通知するのは kind が error (例外)・gl (WebGL のコンテキスト喪失。裏に回している間のものと、ブラウザが戻して
+// そのまま続けられたもの (gl recovered) は除く) のものと、load のうち resource (読み込み失敗)。
+// 読み込み完了までの時間 (load ready)・対戦の記録 (net)・裏での WebGL の喪失・戻った WebGL の喪失・
+// WebGL が使えない環境 (gl unavailable) は通知せず、末尾に件数だけ添える。
 // 通知する前に Worker の上限を超えて消えた記録があれば、その件数も Issue に書く (droppedCount)。
 // --out のとき、GITHUB_OUTPUT があれば count (通知するエラー・管理用の口の操作・消えた記録の件数) と last (最後の記録の番号) を書く。
 // 定期監視 (.github/workflows/monitor.yml) は count が 0 でなければ Issue に足し、そのあと last で --ack する。
@@ -32,11 +33,19 @@ export function isBackgroundGlLoss(r) {
 }
 
 /**
- * 通知の対象か (例外・読み込み失敗・表で起きた WebGL の喪失)。
+ * WebGL を失ったが、ブラウザが戻してそのまま続けられたか (src/gl.ts の watchGlLoss が recovered で送る)。
+ * 利用者には描画が少し止まって見えただけなので、通知しない
+ */
+export function isRecoveredGlLoss(r) {
+  return r.kind === 'gl' && r.event === 'recovered';
+}
+
+/**
+ * 通知の対象か (例外・読み込み失敗・表で起きて戻らなかった WebGL の喪失)。
  * WebGL がそもそも作れない (gl/unavailable) のは利用者の環境のせいで直しようがないので通知しない
  */
 export function isErrorRecord(r) {
-  if (isBackgroundGlLoss(r)) return false;
+  if (isBackgroundGlLoss(r) || isRecoveredGlLoss(r)) return false;
   return r.kind === 'error' || (r.kind === 'gl' && r.event !== 'unavailable') || (r.kind === 'load' && r.event === 'resource');
 }
 
@@ -64,6 +73,12 @@ function tally(list) {
   const m = new Map();
   for (const v of list) m.set(v, (m.get(v) ?? 0) + 1);
   return [...m].sort((a, b) => b[1] - a[1]);
+}
+
+/** 数 (number 型のものだけ) の中央値。無ければ undefined */
+function median(list) {
+  const v = list.filter(Number.isFinite).sort((a, b) => a - b);
+  return v.length ? v[Math.floor(v.length / 2)] : undefined;
 }
 
 /**
@@ -123,6 +138,11 @@ export function summarize(records, dropped = 0) {
   for (const [event, c] of tally(others.filter(r => r.kind === 'net').map(r => r.event))) parts.push(`net ${code(event, 60)} ${c} 件`);
   const bgLoss = others.filter(isBackgroundGlLoss).length;
   if (bgLoss) parts.push(`裏に回している間の WebGL の喪失 ${bgLoss} 件`);
+  const recovered = others.filter(isRecoveredGlLoss);
+  if (recovered.length) {
+    const ms = median(recovered.map(r => r.data?.ms));
+    parts.push(`ブラウザが戻してそのまま続けられた WebGL の喪失 ${recovered.length} 件${ms === undefined ? '' : ` (戻るまで 中央値 ${(ms / 1000).toFixed(1)} 秒)`}`);
+  }
   const noGl = others.filter(r => r.kind === 'gl' && r.event === 'unavailable');
   if (noGl.length) parts.push(`WebGL が使えない環境 ${noGl.length} 件 (${glUnavailableDetail(noGl)})`);
   if (parts.length) lines.push(`同じ期間のほかの記録: ${parts.join('、')}`);
@@ -180,15 +200,39 @@ function errorSection(errors) {
   return lines;
 }
 
-/** WebGL の喪失の記録 (同じ内容のまとまり) に添える原因の手がかり。無ければ空 */
+/**
+ * WebGL の喪失の記録 (同じ内容のまとまり) に添える原因の手がかり。無ければ空。
+ * 文字列の値 (画面・描画の大きさ・GPU の名前) は利用者から来たものなのでコードにする。数は number 型のものだけ使う
+ */
 function glHints(items) {
+  const str = key => tally(items.map(r => r.data?.[key]).filter(s => typeof s === 'string' && s));
   const hints = [];
-  // 開いてから何秒で起きたか (読み込み直後ならテクスチャのメモリ不足が濃い)
-  const at = items.map(r => Number(r.at)).filter(n => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
-  if (at.length) hints.push(`開いてから 中央値 ${(at[Math.floor(at.length / 2)] / 1000).toFixed(0)} 秒`);
+  // 開いてから何秒で失ったか (読み込み直後ならテクスチャのメモリ不足が濃い)。
+  // 今の版は戻るのを待ってから送るので、待った時間 (data.ms) を引いて失った時点にする
+  const at = median(items.map(r => Number(r.at) - (Number.isFinite(r.data?.ms) ? r.data.ms : 0)).filter(n => n > 0));
+  if (at !== undefined) hints.push(`開いてから 中央値 ${(at / 1000).toFixed(0)} 秒`);
+  // 画面 (title・race など) と描いたフレームの数 (少なければテクスチャをまとめて上げる最初の描画で失った)
+  const state = str('state');
+  if (state.length) hints.push(`画面: ${show(state)}`);
+  const frames = median(items.map(r => r.data?.frames));
+  if (frames !== undefined) hints.push(`描いたフレーム 中央値 ${frames}`);
+  const waited = median(items.map(r => r.data?.ms));
+  if (waited !== undefined) hints.push(`戻るのを待った時間 中央値 ${(waited / 1000).toFixed(0)} 秒`);
   const mem = tally(items.map(r => r.data?.mem).filter(Number.isFinite).map(n => `${n}GB`));
   if (mem.length) hints.push(`端末のメモリ: ${show(mem)}`);
-  return hints.length ? [`- 状況: ${hints.join(' / ')}`] : [];
+  const lines = hints.length ? [`- 状況: ${hints.join(' / ')}`] : [];
+  // 描画の大きさと GPU に上げていた数 (多いほどメモリ不足が濃い)、GPU の名前
+  const draw = [];
+  const buf = str('buf');
+  if (buf.length) draw.push(`大きさ ${show(buf)}`);
+  const tex = median(items.map(r => r.data?.tex));
+  if (tex !== undefined) draw.push(`テクスチャ 中央値 ${tex} 枚`);
+  const geo = median(items.map(r => r.data?.geo));
+  if (geo !== undefined) draw.push(`ジオメトリ 中央値 ${geo} 個`);
+  const gpu = str('gpu');
+  if (gpu.length) draw.push(`GPU ${show(gpu, 3)}`);
+  if (draw.length) lines.push(`- 描画: ${draw.join(' / ')}`);
+  return lines;
 }
 
 /**

@@ -293,7 +293,9 @@
     #glLostMsg { max-width: 36em; }
     #glLostMsg p { margin: 0; }
     #glLostMsg ul { margin: 12px 0 0; padding-left: 1.3em; text-align: left; font-size: 15px; line-height: 1.6; }
+    #glLostBtns { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
     #glLost button { font-size: 18px; font-weight: 800; padding: 10px 32px; border: 0; border-radius: 10px; background: #ffd83d; color: #111; cursor: pointer; }
+    #glLost button.sub { background: #dfe6ee; }
     /* 通信の許可と、外部に伝わる情報の説明 (src/main.ts の startNet) */
     #netPrivacy { margin-top: 10px; font-size: 12px; line-height: 1.55; opacity: .72; }
     #presenceOptIn, #netRevoke { margin-top: 8px; }
@@ -471,7 +473,7 @@
     <div class="author" data-en-html='Made by <a href="https://www.takemura-techlab.com/" target="_blank" rel="noopener">Takemura TechLab</a>'>作者 <a href="https://www.takemura-techlab.com/" target="_blank" rel="noopener">Takemura TechLab</a></div>
     <div id="buildInfo"></div>
   </div>
-  <div id="glLost"><div id="glLostMsg"></div><button id="glLostBtn"></button></div>
+  <div id="glLost"><div id="glLostMsg"></div><div id="glLostBtns"><button id="glLostBtn"></button><button id="glLowerBtn" class="sub"></button></div></div>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

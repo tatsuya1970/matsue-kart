@@ -16,12 +16,12 @@ import { loadMatsueCastle, buildYomegashima, buildSunsetSpot, landmarkBlocksBuil
 import { loadLod2 } from './lod2';
 import { PLACES, preloadPlacePhotos } from './places';
 import { rng, lerp, clamp, assetUrl, WAYPOINTS, llToXZ } from './geo';
-import { resolveQuality, saveQuality, allPresets, type QualityLevel } from './quality';
+import { resolveQuality, saveQuality, allPresets, lowerLevel, type QualityLevel } from './quality';
 import { t, lang, isJa, setLang, applyDomLang } from './i18n';
 import { fetchJson, FetchError } from './fetch';
 import { glLossSituation, installErrorHandlers, report, reportError, setTelemetryContext } from './telemetry';
 import { storageGet, storageSet } from './storage';
-import { canCreateWebGL1, deviceMemory, glUnavailableTips } from './gl';
+import { canCreateWebGL1, deviceMemory, glUnavailableTips, gpuName, watchGlLoss } from './gl';
 
 installErrorHandlers();
 // 本体が動き出した印。index.html の起動の見張りが、これが立たないまま時間が過ぎると案内を出す
@@ -54,16 +54,17 @@ function setupQualityButtons(current: QualityLevel): void {
     const b = document.createElement('button');
     b.textContent = p.label;
     b.setAttribute('aria-pressed', String(p.level === current));
-    b.addEventListener('click', () => {
-      if (p.level === current) return;
-      saveQuality(p.level);
-      // ?q= が付いていると localStorage より優先されるので外してから再読み込みする
-      const url = new URL(location.href);
-      url.searchParams.delete('q');
-      location.replace(url.toString());
-    });
+    b.addEventListener('click', () => { if (p.level !== current) reloadWithQuality(p.level); });
     host.appendChild(b);
   }
+}
+
+/** 画質を保存して読み込み直す。?q= が付いていると localStorage より優先されるので外してから読み込み直す */
+function reloadWithQuality(level: QualityLevel): void {
+  saveQuality(level);
+  const url = new URL(location.href);
+  url.searchParams.delete('q');
+  location.replace(url.toString());
 }
 
 /**
@@ -128,8 +129,11 @@ async function main() {
   const created = createRenderer(canvas, quality.level !== 'low');
   if (!created) return;
   const renderer = created;   // 中で宣言している関数からも null でない型で見えるように
-  let loaded = false;   // 読み込みが終わったか (コンテキスト喪失の記録に添える)
-  watchContextLoss(canvas, () => loaded);
+  // 画面の状態。読み込みが終わったら title にする (コンテキスト喪失の記録にも添える)
+  let state: State = 'loading';
+  /** 描いたフレームの数 (喪失の記録に添える。少なければ、テクスチャをまとめて GPU に上げる最初の描画で失った) */
+  let frames = 0;
+  const glLoss = watchContextLoss(canvas, renderer, quality.level, () => ({ state, frames }));
   // トップ画面の「対戦待ち」表示と対戦は、公開リレー (nostr) を通じて他のプレイヤーの
   // ブラウザと直接つなぐ。つなぐと IP アドレスが相手・リレーの運営者・STUN / TURN の
   // サーバーに伝わるので、利用者が許可するまで (「対戦待ちの人を表示する」か対戦PLAY を
@@ -353,7 +357,6 @@ async function main() {
   };
 
   // ---- レース状態 ----
-  let state: State = 'title';
   let raceTime = 0;
   let countdown = 0;
   let lastLabel = -1;
@@ -395,7 +398,7 @@ async function main() {
   }
   const fmt = (t: number) => { const m = Math.floor(t / 60); return `${m}:${(t - m * 60).toFixed(2).padStart(5, '0')}`; };
 
-  loaded = true;
+  state = 'title';
   report('load', 'ready', { ms: Math.round(performance.now()) });
   preloadPlacePhotos();   // 紹介の看板の写真 (8 枚)。読み込みの後で、発走までに
   startBtn.disabled = false;
@@ -891,9 +894,13 @@ async function main() {
     if (recMode) return;
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
+    // 描画が止まっている間は、1 人のときはレースの時計も止める (見えないまま走らされないように。
+    // 戻ればその続きから)。対戦では止めない (相手の画面ではレースが進み、ホストは AI も動かしている)
+    if (glLoss.lost() && !net?.started) return;
     step(dt, now);
   }
   function step(dt: number, now: number) {
+    frames++;
     fpsFrames++;
     if (now - fpsSince >= 500) {
       const fps = Math.round(fpsFrames * 1000 / (now - fpsSince));
@@ -1138,8 +1145,11 @@ function createRenderer(canvas: HTMLCanvasElement, antialias: boolean): THREE.We
   return null;
 }
 
-/** WebGL の案内 (#glLost) を画面いっぱいに出す。tips は箇条書きにする。ボタンは読み込み直し */
-function showGlBox(lead: string, tips: string[] = []): void {
+/**
+ * WebGL の案内 (#glLost) を画面いっぱいに出す。tips は箇条書きにする。ボタンは読み込み直しと、
+ * extra があればその横にもう 1 つ (画質を下げて読み込み直す)
+ */
+function showGlBox(lead: string, tips: string[] = [], extra?: { label: string; onClick: () => void }): void {
   const box = document.getElementById('glLost');
   if (!box) return;
   const p = document.createElement('p');
@@ -1158,30 +1168,55 @@ function showGlBox(lead: string, tips: string[] = []): void {
   const b = document.getElementById('glLostBtn') as HTMLButtonElement;
   b.textContent = t('gl.reload');
   b.onclick = () => location.reload();
+  const sub = document.getElementById('glLowerBtn') as HTMLButtonElement | null;
+  if (sub) {
+    sub.style.display = extra ? '' : 'none';
+    sub.textContent = extra?.label ?? '';
+    sub.onclick = extra ? extra.onClick : null;
+  }
   box.style.display = 'flex';
 }
 
+function hideGlBox(): void {
+  const box = document.getElementById('glLost');
+  if (box) box.style.display = 'none';
+}
+
 /**
- * WebGL のコンテキストが失われたとき (GPU のメモリ不足・ドライバのリセット・モバイルで
- * 裏に回したときなど)。three.js はそのまま描画を止めるので、放っておくと黒い画面のまま
- * 戻らない。テクスチャを全部上げ直すより読み込み直すほうが確実なので、案内を出して
- * 再読み込みしてもらう。ブラウザが自分で戻したときは自動で読み込み直す。
+ * WebGL のコンテキストの喪失を見張る (GPU のメモリ不足・ドライバのリセット・GPU のプロセスが
+ * 落ちたとき・スマホで裏に回したときなど。呉の Issue #4 (kure-kart) は Mac の Safari で走行中に起きた)。
+ * three.js は失うと描画を止めるので、案内を出す。ブラウザが戻したら案内を消してそのまま続ける
+ * (three.js が作り直し、テクスチャなどを手元の画像と配列から上げ直す。読み込み直すとレースが
+ * 最初からになってしまう)。戻らなければ案内のボタンで読み込み直してもらう。メモリ不足なら
+ * 画質を下げると起きにくくなるので、いちばん軽い画質でなければ「画質を下げて再読み込み」も出す。
  */
-function watchContextLoss(canvas: HTMLCanvasElement, isReady: () => boolean): void {
+function watchContextLoss(canvas: HTMLCanvasElement, renderer: THREE.WebGLRenderer, level: QualityLevel, game: () => { state: State; frames: number }): { lost: () => boolean } {
   // 裏に回している間の喪失 (スマホでは普通に起きる) を見分けるため、最後に表に戻った時刻を持つ
   let shownAt = -Infinity;
   document.addEventListener('visibilitychange', () => { if (!document.hidden) shownAt = performance.now(); });
-  canvas.addEventListener('webglcontextlost', e => {
-    e.preventDefault();   // 戻せる可能性を残す (これが無いと restored が来ない)
-    // 原因の手がかり: 裏か表か・読み込み中か・端末のメモリ (GB。Chrome 系だけ)
-    const mem = deviceMemory();
-    report('gl', 'contextlost', {
-      message: glLossSituation(document.hidden, performance.now() - shownAt, isReady()),
-      ...(mem !== undefined ? { mem } : {}),
-    });
-    showGlBox(t('gl.lost'));
+  const gpu = gpuName(renderer.getContext());
+  const lower = lowerLevel(level);
+  return watchGlLoss(canvas, window, {
+    // 原因の手がかり: 裏か表か・読み込み中か・画面 (タイトル・走行中など)・描いたフレームの数・
+    // 描画の大きさ・GPU に上げたテクスチャとジオメトリの数・GPU の名前・端末のメモリ (GB。Chrome 系だけ)
+    snapshot: () => {
+      const { state, frames } = game();
+      const mem = deviceMemory();
+      return {
+        message: glLossSituation(document.hidden, performance.now() - shownAt, state !== 'loading'),
+        state,
+        frames,
+        buf: `${canvas.width}x${canvas.height}`,
+        tex: renderer.info.memory.textures,
+        geo: renderer.info.memory.geometries,
+        ...(gpu ? { gpu } : {}),
+        ...(mem !== undefined ? { mem } : {}),
+      };
+    },
+    report: (event, data) => report('gl', event, data),
+    onLost: () => showGlBox(t('gl.lost'), [], lower ? { label: t('gl.lower'), onClick: () => reloadWithQuality(lower) } : undefined),
+    onRestored: hideGlBox,
   });
-  canvas.addEventListener('webglcontextrestored', () => location.reload());
 }
 
 main().catch(e => {

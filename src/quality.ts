@@ -96,6 +96,11 @@ export function saveQuality(level: QualityLevel): void {
   try { localStorage.setItem(STORAGE_KEY, level); } catch { /* 保存できなくても動作は続く */ }
 }
 
+/** 一段軽い画質。いちばん軽ければ undefined (描画が止まったときの案内で使う) */
+export function lowerLevel(level: QualityLevel): QualityLevel | undefined {
+  return level === 'high' ? 'medium' : level === 'medium' ? 'low' : undefined;
+}
+
 export function allPresets(): QualityPreset[] {
   return [PRESETS.high, PRESETS.medium, PRESETS.low];
 }
