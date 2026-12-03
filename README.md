@@ -319,6 +319,8 @@ curl -X DELETE -H "Authorization: Bearer <ADMIN_TOKEN>" "https://<Worker の URL
 
 記録の id は、サイトを開いた状態のブラウザのコンソールで `fetch('<RANKING_URL>').then(r => r.json())` を実行すると見られます。デバッグ用の URL（`?debug=1`、`?steps=`、`?ai=1` など）で走った記録は登録できません。
 
+**広告（Google AdSense）。** トップ画面（タイトルとリザルト）の操作説明の下と、ランキングの一覧の下（トップ画面の「🏆 ランキング」とリザルトのランキング）に出します（`src/ads.ts`）。枠は `#overlay` の中にだけ置くので、レース中は画面ごと隠れて出ません。自動広告（画面の下に張り付く広告・全画面の広告）はレースの画面やタッチ操作のボタンに被るので、AdSense の管理画面でこのサイトの自動広告は切っておいてください。パブリッシャー ID は `index.html` の `<meta name="google-adsense-account">`（サイトの審査にも使う）、広告ユニットの ID はリポジトリ変数 `ADSENSE_SLOT_TOP` / `ADSENSE_SLOT_RANK`（ビルド時に `VITE_ADSENSE_SLOT_*`。数字だけの `data-ad-slot` の値）で渡します。`ADSENSE_SLOT_RANK` を省くとランキングにもトップと同じユニットを使い、どちらも無ければ広告は出ません（開発サーバーでも出ません）。広告のスクリプトはゲームの読み込みが終わってから読み、枠が画面に見えたときに 1 回だけ広告を頼みます。撮影・デバッグ用の URL（`?debug=1`、`?rec=1` など）と `?noads=1` では出しません。AdSense の規約で必要な、Cookie と広告についての説明は「松江グランプリとは」の欄に書いてあります。`matsue.citykart.jp` はサブドメインなので、`ads.txt` は親ドメイン `citykart.jp` の直下に置きます。
+
 **ランキングを戻す。** 誤って消した・不具合で壊れたときは、過去 30 日の好きな時刻の状態に戻せます。ランキングは Durable Object の SQLite 方式で保存しているので、Cloudflare が変更の履歴を持っています（PITR）。時刻は日本時間で書きます（URL では空白を `+` にする）。
 
 ```sh

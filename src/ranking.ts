@@ -9,6 +9,7 @@
 // デバッグ用の URL (?debug=1, ?steps=, ?ai=1 など) で走ったときは登録させない。
 
 import { t } from './i18n';
+import { showAds } from './ads';
 // 使えない言葉の一覧は Worker と同じものを使う (workers/turn/ngwords.js)
 import { isNgName } from '../workers/turn/ngwords.js';
 
@@ -111,6 +112,7 @@ export function setupRankingButton(): void {
     const open = panel.style.display === 'none';
     panel.style.display = open ? '' : 'none';
     if (!open) return;
+    showAds();   // ランキングの下の広告 (初めて開いたときに頼む。src/ads.ts)
     msg.textContent = t('rank.loading');
     try {
       renderList(await fetchTop(), null, 'topRankList', 'topRankEmpty', 20);

@@ -64,6 +64,10 @@ jobs:
           VITE_TELEMETRY_URL: ${{ vars.TELEMETRY_URL }}
           # ゴールタイムのランキングの受け口 (src/ranking.ts)。リポジトリ変数が無ければランキングを出さない
           VITE_RANKING_URL: ${{ vars.RANKING_URL }}
+          # AdSense の広告ユニットの ID (src/ads.ts)。リポジトリ変数が無ければ広告を出さない。
+          # ADSENSE_SLOT_RANK を省くとランキングにもトップと同じユニットを使う
+          VITE_ADSENSE_SLOT_TOP: ${{ vars.ADSENSE_SLOT_TOP }}
+          VITE_ADSENSE_SLOT_RANK: ${{ vars.ADSENSE_SLOT_RANK }}
       - name: Check dist
         # データの欠け・.json と .bin の食い違い・JS の参照切れがあれば配信しない
         run: npm run check:dist

@@ -7,6 +7,7 @@ import { Kart, type RacerDef, type ItemType } from './kart';
 import { ItemSystem } from './items';
 import { NetSession, Presence, turnConfigured, newOpenCode, normalizeRoomCode, relayStatus, loadTurn, hasTurn, turnState, natProbe, inAppBrowser, COUNTDOWN_SEC, type LobbyInfo, type NetEvent, type NatKind, type Pose, type RoomKind } from './net';
 import { showRanking, eligibleRun, setupRankingButton } from './ranking';
+import { setupAds, showAds } from './ads';
 import { Hud, drawCourseMap } from './hud';
 import { InputManager } from './input';
 import { AudioSystem } from './audio';
@@ -395,6 +396,7 @@ async function main() {
     startBtn.disabled = false;
     startBtn.onclick = () => location.reload();
     presence?.set({ s: 'title' });   // レースは終わったので「見ている人」に戻す
+    showAds();   // リザルトのランキングの広告 (画面が見えてから頼む。src/ads.ts)
   }
   const fmt = (t: number) => { const m = Math.floor(t / 60); return `${m}:${(t - m * 60).toFixed(2).padStart(5, '0')}`; };
 
@@ -404,6 +406,8 @@ async function main() {
   startBtn.disabled = false;
   startBtn.textContent = t('btn.solo');
   setupRankingButton();   // トップ画面のランキングのボタン
+  // 広告 (トップ画面とランキングだけ。レース中は出さない)。データの読み込みが終わってから読む
+  setupAds(eligibleRun(location.search));
   const turnAlert = document.getElementById('turnAlert')!;
   const updateOnlineAvailability = () => {
     const ready = turnSettled ? hasTurn() : turnListed;
