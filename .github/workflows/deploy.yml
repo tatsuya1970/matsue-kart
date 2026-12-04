@@ -30,13 +30,13 @@ jobs:
     outputs:
       commit: ${{ steps.commit.outputs.commit }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.sha }}
       - id: commit
         # vite.config.ts が画面の隅とバンドルに埋め込むのと同じ短縮 SHA (配信後の確認に使う)
         run: echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -71,7 +71,8 @@ jobs:
       - name: Check dist
         # データの欠け・.json と .bin の食い違い・JS の参照切れがあれば配信しない
         run: npm run check:dist
-      - uses: actions/upload-pages-artifact@v3
+      # v4 以降は . で始まるファイルを成果物に入れない (今の dist には無い。要るときは include-hidden-files: true)
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: dist
 
@@ -85,7 +86,7 @@ jobs:
       page_url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
   smoke:
     # 配信された版を外から確かめる。CDN に行き渡るまで最大 10 分待つ。ランキングの一覧が読めるかも見る。
@@ -94,10 +95,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: tools
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: node tools/check_site.mjs "${{ needs.deploy.outputs.page_url }}" --commit "${{ needs.build.outputs.commit }}" --wait 600 --allow-daily-cap --ranking "${{ vars.RANKING_URL }}"
