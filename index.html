@@ -11,6 +11,17 @@
     // 本体が動かない古いブラウザでこそ要るので ES5 で書く。
     (function () {
       var done = false, waits = 0;
+      // この HTML をビルドしたコミット (vite.config.ts が埋め込む)。記録に添えて、古い HTML が残っていたのかを見分ける
+      var build = '%BUILD_COMMIT%';
+      // この表示の開き方 (navigate・reload・back_forward)。分からなければ ''
+      function navType() {
+        try {
+          var n = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+          if (n && n.type) return n.type;
+          var t = performance.navigation && performance.navigation.type;
+          return t === 0 ? 'navigate' : t === 1 ? 'reload' : t === 2 ? 'back_forward' : '';
+        } catch (e) { return ''; }
+      }
       function lang() {
         var q = /[?&]lang=(ja|en)\b/.exec(location.search), saved = null;
         try { saved = localStorage.getItem('mk.lang'); } catch (e) { /* 使えない環境 */ }
@@ -19,26 +30,40 @@
         if (saved === 'ja' || saved === 'en') return saved;
         return /^ja/i.test(navigator.language || '') ? 'ja' : 'en';
       }
-      function failed(why) {
+      // 記録を送る。送り先はビルド時に埋め込む (vite が %VITE_TELEMETRY_URL% を置き換える。未設定なら送らない)。
+      // 自動操作のブラウザ (navigator.webdriver) かを添える (tools/telemetry_report.mjs がクローラーと見て通知しない)
+      function send(kind, event, why, nav, ja) {
+        var url = '%VITE_TELEMETRY_URL%';
+        if (!/^https:\/\//.test(url) || !navigator.sendBeacon || !window.Blob) return;
+        try {
+          var rec = { kind: kind, event: event, data: { message: why, nav: nav, webdriver: navigator.webdriver === true }, at: window.performance ? Math.round(performance.now()) : 0, build: build, path: location.pathname, ua: navigator.userAgent, lang: ja ? 'ja' : 'en' };
+          navigator.sendBeacon(url, new Blob([JSON.stringify(rec)], { type: 'text/plain' }));
+        } catch (e) { /* 記録の失敗は無視する */ }
+      }
+      // retry: 本体の JS が取れなかった (読み込み直せば直るかもしれない)
+      function failed(why, retry) {
         if (done || window.__booted) return;
         var b = document.getElementById('startBtn');
-        if (!b) { document.addEventListener('DOMContentLoaded', function () { failed(why); }); return; }
+        if (!b) { document.addEventListener('DOMContentLoaded', function () { failed(why, retry); }); return; }
         done = true;
-        var ja = lang() === 'ja';
+        var ja = lang() === 'ja', nav = navType();
+        // 本体の JS が取れなかったときは、1 回だけ黙って読み込み直す。デプロイで消えた古い JS を古い HTML
+        // (キャッシュ・タブの復元) が指していた・回線が一瞬切れた、なら直る。読み込み直した表示 (reload) と
+        // 開き方が分からないブラウザでは繰り返さないよう読み込み直さず、下のボタンを出して記録を送る。
+        // 読み込み直す前の失敗は load/retry で送る (通知はせず件数だけ数える)
+        if (retry && (nav === 'navigate' || nav === 'back_forward')) {
+          send('load', 'retry', why, nav, ja);
+          b.textContent = ja ? '読み込み直しています...' : 'Reloading...';
+          location.reload();
+          return;
+        }
         b.setAttribute('data-boot-text', b.textContent);   // 遅れて本体が動き出したら main.ts が戻す
         b.textContent = ja
           ? 'ゲームを起動できませんでした。押すと読み込み直します（直らないときはブラウザを最新版にしてください）'
           : 'The game could not start. Tap to reload (if this keeps happening, please update your browser)';
         b.disabled = false;
         b.onclick = function () { location.reload(); };
-        // 記録の送り先はビルド時に埋め込む (vite が %VITE_TELEMETRY_URL% を置き換える。未設定なら送らない)
-        var url = '%VITE_TELEMETRY_URL%';
-        if (/^https:\/\//.test(url) && navigator.sendBeacon && window.Blob) {
-          try {
-            var rec = { kind: 'error', event: 'boot', data: { message: why }, at: window.performance ? Math.round(performance.now()) : 0, path: location.pathname, ua: navigator.userAgent, lang: ja ? 'ja' : 'en' };
-            navigator.sendBeacon(url, new Blob([JSON.stringify(rec)], { type: 'text/plain' }));
-          } catch (e) { /* 記録の失敗は無視する */ }
-        }
+        send('error', 'boot', why, nav, ja);
       }
       // 本体の JS が取れなかった (404・回線) / 本体が動き出す前に本体の中で例外が出た (構文エラーなど)。
       // 拡張機能などほかの出どころの例外では騒がないよう、同じオリジンのファイルのものだけを見る。
@@ -51,7 +76,7 @@
       }
       addEventListener('error', function (e) {
         var t = e.target;
-        if (t && t.tagName === 'SCRIPT') { if (t.type === 'module') failed('script load: ' + String(t.src).replace(/[?#].*$/, '')); return; }
+        if (t && t.tagName === 'SCRIPT') { if (t.type === 'module') failed('script load: ' + String(t.src).replace(/[?#].*$/, ''), true); return; }
         if (ownFile(e.filename)) failed('error: ' + String(e.message || '').slice(0, 300));
       }, true);
       // module に対応していないブラウザは本体を読みもしない

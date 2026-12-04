@@ -8,7 +8,8 @@
 // 通知するのは kind が error (例外)・gl (WebGL のコンテキスト喪失。裏に回している間のものと、ブラウザが戻して
 // そのまま続けられたもの (gl recovered) は除く) のものと、load のうち resource (読み込み失敗)。
 // 読み込み完了までの時間 (load ready)・対戦の記録 (net)・裏での WebGL の喪失・戻った WebGL の喪失・
-// WebGL が使えない環境 (gl unavailable) は通知せず、末尾に件数だけ添える。
+// WebGL が使えない環境 (gl unavailable)・本体の JS が読めず自動で読み込み直したもの (load retry)・
+// クローラーや自動操作のブラウザで起きたエラーは通知せず、末尾に件数だけ添える。
 // 通知する前に Worker の上限を超えて消えた記録があれば、その件数も Issue に書く (droppedCount)。
 // --out のとき、GITHUB_OUTPUT があれば count (通知するエラー・管理用の口の操作・消えた記録の件数) と last (最後の記録の番号) を書く。
 // 定期監視 (.github/workflows/monitor.yml) は count が 0 でなければ Issue に足し、そのあと last で --ack する。
@@ -41,12 +42,45 @@ export function isRecoveredGlLoss(r) {
 }
 
 /**
- * 通知の対象か (例外・読み込み失敗・表で起きて戻らなかった WebGL の喪失)。
+ * クローラーの UA。決まった名前に丸める (上から順に見て最初に当たったもの)。
+ * 検索エンジンや広告の審査のクローラーは中身が Chrome で、大きな JS を取らずに終わることがあり、
+ * 起動の見張り (index.html) が「本体の JS が読めない」と送ってくる。利用者には関係ないので通知しない
+ */
+const BOTS = [
+  ['AdsBot-Google', /AdsBot-Google/i],
+  ['Mediapartners-Google', /Mediapartners-Google/i],
+  ['Google-InspectionTool', /Google-InspectionTool/i],
+  ['Googlebot', /Googlebot/i],
+  ['bingbot', /bingbot|BingPreview/i],
+  ['Applebot', /Applebot/i],
+  ['HeadlessChrome', /HeadlessChrome/],
+  ['Lighthouse', /Chrome-Lighthouse/i],
+  ['その他の bot', /bot\/|crawler|spider|facebookexternalhit/i],
+];
+
+/**
+ * クローラー・自動操作のブラウザ (navigator.webdriver。index.html の起動の見張りが添える) からの記録なら、
+ * その決まった名前。違えば ''。UA そのものは Issue に出さない
+ */
+export function botOf(r) {
+  if (r.data?.webdriver === true) return '自動操作のブラウザ';
+  const ua = typeof r.ua === 'string' ? r.ua : '';
+  const hit = BOTS.find(([, re]) => re.test(ua));
+  return hit ? hit[0] : '';
+}
+
+/** 不具合の記録か (例外・読み込み失敗・表で起きて戻らなかった WebGL の喪失)。送り主は問わない */
+function isProblem(r) {
+  if (isBackgroundGlLoss(r) || isRecoveredGlLoss(r)) return false;
+  return r.kind === 'error' || (r.kind === 'gl' && r.event !== 'unavailable') || (r.kind === 'load' && r.event === 'resource');
+}
+
+/**
+ * 通知の対象か (不具合の記録のうち、クローラー・自動操作のブラウザで起きたものでないもの)。
  * WebGL がそもそも作れない (gl/unavailable) のは利用者の環境のせいで直しようがないので通知しない
  */
 export function isErrorRecord(r) {
-  if (isBackgroundGlLoss(r) || isRecoveredGlLoss(r)) return false;
-  return r.kind === 'error' || (r.kind === 'gl' && r.event !== 'unavailable') || (r.kind === 'load' && r.event === 'resource');
+  return isProblem(r) && !botOf(r);
 }
 
 /** UA を「ブラウザ (端末)」に丸める。UA そのものは Issue に出さない */
@@ -135,6 +169,9 @@ export function summarize(records, dropped = 0) {
   const parts = [];
   const ready = others.filter(r => r.kind === 'load' && r.event === 'ready').map(r => Number(r.data?.ms)).filter(Number.isFinite).sort((a, b) => a - b);
   if (ready.length) parts.push(`読み込み完了 ${ready.length} 件 (中央値 ${(ready[Math.floor(ready.length / 2)] / 1000).toFixed(1)} 秒)`);
+  // 読み込み直しても読めなければ error/boot が別に来る
+  const retried = others.filter(r => r.kind === 'load' && r.event === 'retry' && !botOf(r)).length;
+  if (retried) parts.push(`本体の JS が読めず、自動で読み込み直した ${retried} 件`);
   for (const [event, c] of tally(others.filter(r => r.kind === 'net').map(r => r.event))) parts.push(`net ${code(event, 60)} ${c} 件`);
   const bgLoss = others.filter(isBackgroundGlLoss).length;
   if (bgLoss) parts.push(`裏に回している間の WebGL の喪失 ${bgLoss} 件`);
@@ -145,6 +182,9 @@ export function summarize(records, dropped = 0) {
   }
   const noGl = others.filter(r => r.kind === 'gl' && r.event === 'unavailable');
   if (noGl.length) parts.push(`WebGL が使えない環境 ${noGl.length} 件 (${glUnavailableDetail(noGl)})`);
+  // botOf は決まった名前しか返さないので、コードにしない
+  const bots = others.filter(r => isProblem(r) && botOf(r));
+  if (bots.length) parts.push(`クローラー・自動操作のブラウザで起きたエラー ${bots.length} 件 (${show(tally(bots.map(botOf)), 4, String)})`);
   if (parts.length) lines.push(`同じ期間のほかの記録: ${parts.join('、')}`);
 
   return { count: errors.length + dropped + admin.length, markdown: lines.join('\n').trimEnd() + '\n' };
@@ -189,6 +229,9 @@ function errorSection(errors) {
     lines.push(`- パス: ${show(tally(items.map(r => r.path ?? '?')))}`);
     // browserOf は決まった名前しか返さないので、コードにしない
     lines.push(`- ブラウザ: ${show(tally(items.map(r => browserOf(r.ua))), 4, String)}`);
+    // 起動の見張り (index.html) が添える開き方。reload なら、自動で読み込み直しても直らなかった
+    const nav = tally(items.map(r => r.data?.nav).filter(s => typeof s === 'string' && s));
+    if (nav.length) lines.push(`- 開き方: ${show(nav)}`);
     if (items[0].kind === 'gl') lines.push(...glHints(items));
     const where = tally(items.map(r => r.data?.where).filter(Boolean));
     if (where.length) lines.push(`- 場所: ${show(where, 2)}`);

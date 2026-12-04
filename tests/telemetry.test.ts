@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Worker と tools/ は JavaScript (型定義なし)。vitest は型を検査しないのでそのまま読める
 import { TelemetryLog, cleanTelemetry, telemetryKey } from '../workers/turn/worker.js';
-import { browserOf, droppedCount, isErrorRecord, summarize } from '../tools/telemetry_report.mjs';
+import { botOf, browserOf, droppedCount, isErrorRecord, summarize } from '../tools/telemetry_report.mjs';
 import { redactText } from '../workers/turn/redact.js';
 import { glLossSituation, isOwnScript } from '../src/telemetry';
 import { GL_RESTORE_WAIT_MS, glUnavailableTips, watchGlLoss } from '../src/gl';
@@ -37,6 +37,90 @@ function slowRequest(url: string, body: unknown) {
 const uncaught = (message: string, extra: Record<string, unknown> = {}) => ({
   kind: 'error', event: 'uncaught', data: { message, stack: `${message}\n    at x (a.js:1:2)`, where: 'https://x/a.js:1:2' },
   at: 1200, build: 'abc1234', path: '/', ua: 'Mozilla/5.0 (Windows NT 10.0) Chrome/130.0 Safari/537.36', quality: 'high', lang: 'ja', t: 1_700_000_000_000, ...extra,
+});
+
+/** index.html の起動の見張りが送る「本体の JS が読めない」の記録 */
+const bootFail = (extra: Record<string, unknown> = {}) => ({
+  kind: 'error', event: 'boot', data: { message: 'script load: https://x/assets/index-a.js', nav: 'reload', webdriver: false },
+  at: 900, build: 'abc1234', path: '/', ua: 'Mozilla/5.0 (Windows NT 10.0) Chrome/130.0 Safari/537.36', lang: 'en', t: 1_700_000_000_000, ...extra,
+});
+
+/**
+ * index.html の起動の見張り (最初の <script>。ES5) を、偽の window・document の上で動かす。
+ * nav はこの表示の開き方 (performance の navigation の type。undefined なら分からないブラウザ)
+ */
+function runBootWatch(opts: { nav?: string; webdriver?: boolean } = {}) {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const src = html.match(/<script>([\s\S]*?)<\/script>/)![1]
+    .replaceAll('%VITE_TELEMETRY_URL%', 'https://t.example/telemetry')
+    .replaceAll('%BUILD_COMMIT%', 'abc1234');
+  const listeners: ((e: unknown) => void)[] = [];
+  const btn = {
+    textContent: '読み込み中...', disabled: true, onclick: null as null | (() => void), attrs: {} as Record<string, string>,
+    setAttribute(k: string, v: string) { this.attrs[k] = v; },
+  };
+  const sent: Blob[] = [];
+  const reloads: number[] = [];
+  const location = { search: '', pathname: '/', origin: 'https://matsue.citykart.jp', href: 'https://matsue.citykart.jp/', reload: () => { reloads.push(1); } };
+  const performance = { now: () => 1234.4, getEntriesByType: () => (opts.nav ? [{ type: opts.nav }] : []), getEntriesByName: () => [] };
+  const navigator = { language: 'ja', userAgent: 'Mozilla/5.0 Chrome/130.0', webdriver: opts.webdriver ?? false, sendBeacon: (_url: string, b: Blob) => { sent.push(b); return true; } };
+  const document = { getElementById: () => btn, addEventListener() {}, createElement: () => ({ noModule: false }), querySelector: () => null };
+  const window = { performance, Blob };
+  new Function('window', 'document', 'navigator', 'location', 'performance', 'localStorage', 'addEventListener', 'setTimeout', 'Blob', src)(
+    window, document, navigator, location, performance, { getItem: () => null },
+    (type: string, f: (e: unknown) => void) => { if (type === 'error') listeners.push(f); }, () => 0, Blob,
+  );
+  const scriptFailed = () => listeners.forEach(f => f({ target: { tagName: 'SCRIPT', type: 'module', src: 'https://matsue.citykart.jp/assets/index-a.js?v=1' } }));
+  const records = () => Promise.all(sent.map(b => b.text().then(t => JSON.parse(t))));
+  return { btn, reloads, scriptFailed, records };
+}
+
+describe('起動の見張り (index.html)', () => {
+  it('本体の JS が読めなければ、1 回だけ黙って読み込み直す (記録は load/retry。通知しない)', async () => {
+    const w = runBootWatch({ nav: 'navigate' });
+    w.scriptFailed();
+    expect(w.reloads).toHaveLength(1);
+    expect(w.btn.textContent).toBe('読み込み直しています...');
+    expect(w.btn.disabled).toBe(true);
+    const [rec] = await w.records();
+    expect(rec).toMatchObject({
+      kind: 'load', event: 'retry', build: 'abc1234', path: '/', lang: 'ja', at: 1234,
+      data: { message: 'script load: https://matsue.citykart.jp/assets/index-a.js', nav: 'navigate', webdriver: false },
+    });
+    expect(isErrorRecord(rec)).toBe(false);
+    // 戻るで開いた表示でも読み込み直す
+    const back = runBootWatch({ nav: 'back_forward' });
+    back.scriptFailed();
+    expect(back.reloads).toHaveLength(1);
+  });
+  it('読み込み直した表示でも読めなければ、繰り返さずにボタンを出して error/boot を送る', async () => {
+    const w = runBootWatch({ nav: 'reload' });
+    w.scriptFailed();
+    expect(w.reloads).toHaveLength(0);
+    expect(w.btn.disabled).toBe(false);
+    expect(w.btn.textContent).toContain('ゲームを起動できませんでした');
+    expect(w.btn.attrs['data-boot-text']).toBe('読み込み中...');
+    const recs = await w.records();
+    expect(recs).toHaveLength(1);
+    expect(recs[0]).toMatchObject({ kind: 'error', event: 'boot', build: 'abc1234', data: { nav: 'reload', webdriver: false } });
+    expect(isErrorRecord(recs[0])).toBe(true);
+    // 押せば読み込み直す
+    w.btn.onclick!();
+    expect(w.reloads).toHaveLength(1);
+  });
+  it('開き方が分からないブラウザでは、繰り返しを止められないので読み込み直さない', async () => {
+    const w = runBootWatch({});
+    w.scriptFailed();
+    expect(w.reloads).toHaveLength(0);
+    expect(await w.records()).toMatchObject([{ kind: 'error', event: 'boot', data: { nav: '' } }]);
+  });
+  it('自動操作のブラウザなら印を付けて送る (通知しない)', async () => {
+    const w = runBootWatch({ nav: 'reload', webdriver: true });
+    w.scriptFailed();
+    const [rec] = await w.records();
+    expect(rec).toMatchObject({ kind: 'error', event: 'boot', data: { webdriver: true } });
+    expect(isErrorRecord(rec)).toBe(false);
+  });
 });
 
 describe('本番の記録 (ページ側)', () => {
@@ -230,6 +314,44 @@ describe('本番の記録のまとめ (tools/telemetry_report.mjs)', () => {
     expect(browserOf('Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/130.0 Safari/537.36 Edg/130.0')).toBe('Edge (PC)');
     expect(browserOf('Mozilla/5.0 (Linux; Android 14) Chrome/130.0 Mobile Safari/537.36')).toBe('Chrome (スマホ)');
     expect(browserOf('')).toBe('その他 (PC)');
+  });
+  it('クローラー・自動操作のブラウザで起きたエラーは通知せず、決まった名前ごとの件数だけ添える', () => {
+    const googlebot = 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Googlebot/2.1; +http://www.google.com/bot.html) Chrome/130.0.0.0 Safari/537.36';
+    expect(botOf(bootFail({ ua: googlebot }))).toBe('Googlebot');
+    expect(botOf(bootFail({ ua: 'Mozilla/5.0 (compatible; Mediapartners-Google/2.1; +http://www.google.com/bot.html)' }))).toBe('Mediapartners-Google');
+    expect(botOf(bootFail({ ua: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/130.0.0.0 Safari/537.36' }))).toBe('HeadlessChrome');
+    expect(botOf(bootFail({ ua: 'Mozilla/5.0 (compatible; YandexBot/3.0; +http://yandex.com/bots)' }))).toBe('その他の bot');
+    expect(botOf(bootFail({ data: { message: 'x', webdriver: true } }))).toBe('自動操作のブラウザ');
+    // 利用者のブラウザ (機種名に BOT が入るスマホも)
+    expect(botOf(bootFail())).toBe('');
+    expect(botOf(bootFail({ ua: 'Mozilla/5.0 (Linux; Android 10; CUBOT X30) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36' }))).toBe('');
+    expect(botOf({ kind: 'error', event: 'x' })).toBe('');
+    // 例外も読み込み失敗も、クローラーで起きたものは通知しない
+    expect(isErrorRecord(bootFail({ ua: googlebot }))).toBe(false);
+    expect(isErrorRecord(uncaught('x', { ua: googlebot }))).toBe(false);
+    expect(summarize([bootFail({ ua: googlebot })])).toEqual({ count: 0, markdown: '' });
+    const r = summarize([
+      bootFail(), bootFail({ ua: googlebot }), bootFail({ ua: googlebot }), bootFail({ data: { message: 'y', webdriver: true } }),
+      { kind: 'load', event: 'ready', data: { ms: 3000 }, ua: googlebot },
+    ]);
+    expect(r.count).toBe(1);
+    expect(r.markdown).toContain('1 種類のエラーが起きました (記録 1 件');
+    expect(r.markdown).toContain('クローラー・自動操作のブラウザで起きたエラー 3 件 (Googlebot ×2, 自動操作のブラウザ)');
+    expect(r.markdown).not.toContain('google.com');
+  });
+  it('本体の JS が読めず自動で読み込み直したものは通知せず件数だけ。読み込み直しても読めなければ、版と開き方を添えて通知する', () => {
+    const retry = (ua = 'Mozilla/5.0 (Windows NT 10.0) Chrome/130.0 Safari/537.36') => ({
+      kind: 'load', event: 'retry', data: { message: 'script load: https://x/assets/index-a.js', nav: 'navigate', webdriver: false }, at: 900, build: 'abc1234', ua,
+    });
+    expect(isErrorRecord(retry())).toBe(false);
+    expect(summarize([retry(), retry()])).toEqual({ count: 0, markdown: '' });
+    const r = summarize([retry(), retry(), retry('Mozilla/5.0 (compatible; Googlebot/2.1) Chrome/130.0'), bootFail()]);
+    expect(r.count).toBe(1);
+    expect(r.markdown).toContain('### 1. `error/boot: script load: https://x/assets/index-a.js` — 1 件');
+    expect(r.markdown).toContain('- 版: `abc1234` /');
+    expect(r.markdown).toContain('- 開き方: `reload`');
+    // クローラーが読み込み直したものは数えない
+    expect(r.markdown).toContain('本体の JS が読めず、自動で読み込み直した 2 件');
   });
   it('同じ内容をまとめ、多い順に出す。ほかの記録は件数だけ', () => {
     const records = [
