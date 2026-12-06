@@ -93,7 +93,7 @@ describe('起動の見張り (index.html)', () => {
     back.scriptFailed();
     expect(back.reloads).toHaveLength(1);
   });
-  it('読み込み直した表示でも読めなければ、繰り返さずにボタンを出して error/boot を送る', async () => {
+  it('読み込み直した表示でも読めなければ、繰り返さずにボタンを出して error/boot を送る (通知はせず件数だけ)', async () => {
     const w = runBootWatch({ nav: 'reload' });
     w.scriptFailed();
     expect(w.reloads).toHaveLength(0);
@@ -103,7 +103,7 @@ describe('起動の見張り (index.html)', () => {
     const recs = await w.records();
     expect(recs).toHaveLength(1);
     expect(recs[0]).toMatchObject({ kind: 'error', event: 'boot', build: 'abc1234', data: { nav: 'reload', webdriver: false } });
-    expect(isErrorRecord(recs[0])).toBe(true);
+    expect(isErrorRecord(recs[0])).toBe(false);
     // 押せば読み込み直す
     w.btn.onclick!();
     expect(w.reloads).toHaveLength(1);
@@ -331,7 +331,7 @@ describe('本番の記録のまとめ (tools/telemetry_report.mjs)', () => {
     expect(isErrorRecord(uncaught('x', { ua: googlebot }))).toBe(false);
     expect(summarize([bootFail({ ua: googlebot })])).toEqual({ count: 0, markdown: '' });
     const r = summarize([
-      bootFail(), bootFail({ ua: googlebot }), bootFail({ ua: googlebot }), bootFail({ data: { message: 'y', webdriver: true } }),
+      uncaught('x'), bootFail({ ua: googlebot }), bootFail({ ua: googlebot }), bootFail({ data: { message: 'y', webdriver: true } }),
       { kind: 'load', event: 'ready', data: { ms: 3000 }, ua: googlebot },
     ]);
     expect(r.count).toBe(1);
@@ -339,19 +339,36 @@ describe('本番の記録のまとめ (tools/telemetry_report.mjs)', () => {
     expect(r.markdown).toContain('クローラー・自動操作のブラウザで起きたエラー 3 件 (Googlebot ×2, 自動操作のブラウザ)');
     expect(r.markdown).not.toContain('google.com');
   });
-  it('本体の JS が読めず自動で読み込み直したものは通知せず件数だけ。読み込み直しても読めなければ、版と開き方を添えて通知する', () => {
+  it('本体の JS が読めず自動で読み込み直したもの・読み込み直しても読めなかったものは通知せず件数だけ', () => {
     const retry = (ua = 'Mozilla/5.0 (Windows NT 10.0) Chrome/130.0 Safari/537.36') => ({
       kind: 'load', event: 'retry', data: { message: 'script load: https://x/assets/index-a.js', nav: 'navigate', webdriver: false }, at: 900, build: 'abc1234', ua,
     });
+    const googlebot = 'Mozilla/5.0 (compatible; Googlebot/2.1) Chrome/130.0';
     expect(isErrorRecord(retry())).toBe(false);
-    expect(summarize([retry(), retry()])).toEqual({ count: 0, markdown: '' });
-    const r = summarize([retry(), retry(), retry('Mozilla/5.0 (compatible; Googlebot/2.1) Chrome/130.0'), bootFail()]);
+    // 配信されている JS を取らなかったブラウザ (2026-12 に来ていた UA に名前の無いクローラー)。開き方が分からず読み込み直さなかったものも
+    const linuxChrome = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
+    expect(isErrorRecord(bootFail({ ua: linuxChrome }))).toBe(false);
+    expect(isErrorRecord(bootFail({ data: { message: 'script load: https://x/assets/index-a.js', nav: '', webdriver: false } }))).toBe(false);
+    expect(summarize([retry(), retry(), bootFail(), bootFail({ ua: linuxChrome })])).toEqual({ count: 0, markdown: '' });
+    const r = summarize([uncaught('x'), retry(), retry(), retry(googlebot), bootFail(), bootFail({ ua: linuxChrome }), bootFail({ ua: googlebot })]);
     expect(r.count).toBe(1);
-    expect(r.markdown).toContain('### 1. `error/boot: script load: https://x/assets/index-a.js` — 1 件');
-    expect(r.markdown).toContain('- 版: `abc1234` /');
-    expect(r.markdown).toContain('- 開き方: `reload`');
-    // クローラーが読み込み直したものは数えない
-    expect(r.markdown).toContain('本体の JS が読めず、自動で読み込み直した 2 件');
+    expect(r.markdown).not.toContain('error/boot');
+    // クローラーのものは数えない (クローラーの件数のほうに入る)
+    expect(r.markdown).toContain('本体の JS が読めず、自動で読み込み直した 2 件、本体の JS が読めないまま終わった 2 件');
+    expect(r.markdown).toContain('クローラー・自動操作のブラウザで起きたエラー 1 件 (Googlebot)');
+  });
+  it('本体の JS が読めた後の起動の失敗 (本体の例外・module 非対応・動き出さない) は、版と開き方を添えて通知する', () => {
+    const boot = (message: string, nav = 'navigate') => bootFail({ data: { message, nav, webdriver: false } });
+    for (const m of ['error: SyntaxError: Unexpected token', 'module unsupported', 'not started', 'script not fetched']) {
+      expect(isErrorRecord(boot(m)), m).toBe(true);
+    }
+    // 'script load:' で始まらないものだけ件数に回す
+    expect(isErrorRecord(boot('error: script load: x'))).toBe(true);
+    const r = summarize([boot('error: SyntaxError: Unexpected token'), boot('error: SyntaxError: Unexpected token', 'reload')]);
+    expect(r.count).toBe(2);
+    expect(r.markdown).toContain('### 1. `error/boot: error: SyntaxError: Unexpected token` — 2 件');
+    expect(r.markdown).toContain('- 版: `abc1234` ×2 /');
+    expect(r.markdown).toContain('- 開き方: `navigate`, `reload`');
   });
   it('同じ内容をまとめ、多い順に出す。ほかの記録は件数だけ', () => {
     const records = [

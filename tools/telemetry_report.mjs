@@ -9,6 +9,7 @@
 // そのまま続けられたもの (gl recovered) は除く) のものと、load のうち resource (読み込み失敗)。
 // 読み込み完了までの時間 (load ready)・対戦の記録 (net)・裏での WebGL の喪失・戻った WebGL の喪失・
 // WebGL が使えない環境 (gl unavailable)・本体の JS が読めず自動で読み込み直したもの (load retry)・
+// 読み込み直しても本体の JS が読めなかったもの (error boot の script load)・
 // クローラーや自動操作のブラウザで起きたエラーは通知せず、末尾に件数だけ添える。
 // 通知する前に Worker の上限を超えて消えた記録があれば、その件数も Issue に書く (droppedCount)。
 // --out のとき、GITHUB_OUTPUT があれば count (通知するエラー・管理用の口の操作・消えた記録の件数) と last (最後の記録の番号) を書く。
@@ -76,11 +77,23 @@ function isProblem(r) {
 }
 
 /**
- * 通知の対象か (不具合の記録のうち、クローラー・自動操作のブラウザで起きたものでないもの)。
- * WebGL がそもそも作れない (gl/unavailable) のは利用者の環境のせいで直しようがないので通知しない
+ * 本体の JS が読めないまま終わった記録か (起動の見張り (index.html) の error/boot: script load。自動で読み込み
+ * 直しても読めなかった・読み込み直せないブラウザ)。配信物は外形監視 (tools/check_site.mjs) が 3 時間おきに
+ * / と /en/ の JS まで取りに行って確かめているので、デプロイで欠けたならそちらの Issue で分かる。ここに来るのは
+ * 配信されている JS をそのブラウザが取らなかったもの: 数秒で読み込みを打ち切るクローラー (2026-12 に 5 つの街へ
+ * 毎日来ていた、UA に名前の無い Linux の Chrome。1 回目は 2〜8 秒、読み込み直すと 1 秒足らずで失敗し、
+ * 読み込み完了は一度も無かった)・拡張機能・社内のプロキシ・回線。直しようがないので通知せず、件数だけ添える
+ */
+export function isScriptLoadGiveUp(r) {
+  return r.kind === 'error' && r.event === 'boot' && typeof r.data?.message === 'string' && r.data.message.startsWith('script load:');
+}
+
+/**
+ * 通知の対象か (不具合の記録のうち、クローラー・自動操作のブラウザで起きたものと、本体の JS が読めないまま
+ * 終わったものでないもの)。WebGL がそもそも作れない (gl/unavailable) のは利用者の環境のせいで直しようがないので通知しない
  */
 export function isErrorRecord(r) {
-  return isProblem(r) && !botOf(r);
+  return isProblem(r) && !botOf(r) && !isScriptLoadGiveUp(r);
 }
 
 /** UA を「ブラウザ (端末)」に丸める。UA そのものは Issue に出さない */
@@ -169,9 +182,11 @@ export function summarize(records, dropped = 0) {
   const parts = [];
   const ready = others.filter(r => r.kind === 'load' && r.event === 'ready').map(r => Number(r.data?.ms)).filter(Number.isFinite).sort((a, b) => a - b);
   if (ready.length) parts.push(`読み込み完了 ${ready.length} 件 (中央値 ${(ready[Math.floor(ready.length / 2)] / 1000).toFixed(1)} 秒)`);
-  // 読み込み直しても読めなければ error/boot が別に来る
+  // 読み込み直しても読めなければ error/boot (script load) が別に来る。それも通知せず件数だけ
   const retried = others.filter(r => r.kind === 'load' && r.event === 'retry' && !botOf(r)).length;
   if (retried) parts.push(`本体の JS が読めず、自動で読み込み直した ${retried} 件`);
+  const gaveUp = others.filter(r => isScriptLoadGiveUp(r) && !botOf(r)).length;
+  if (gaveUp) parts.push(`本体の JS が読めないまま終わった ${gaveUp} 件`);
   for (const [event, c] of tally(others.filter(r => r.kind === 'net').map(r => r.event))) parts.push(`net ${code(event, 60)} ${c} 件`);
   const bgLoss = others.filter(isBackgroundGlLoss).length;
   if (bgLoss) parts.push(`裏に回している間の WebGL の喪失 ${bgLoss} 件`);
